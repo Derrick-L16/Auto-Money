@@ -2,16 +2,17 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
   Pressable,
   RefreshControl,
   SafeAreaView,
   ScrollView,
+  SectionList,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import { useShareIntent } from 'expo-share-intent';
 import { AccountsModal } from '../components/AccountsModal';
 import { AnalyticsModal } from '../components/AnalyticsModal';
 import { QuickAddModal } from '../components/QuickAddModal';
@@ -30,6 +31,26 @@ function formatDate(iso: string): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function formatDayLabel(dayKey: string): string {
+  const [y, m, d] = dayKey.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  const now = new Date();
+  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const yesterdayKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
+
+  const shortDate = date.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  if (dayKey === todayKey) return `Today • ${shortDate}`;
+  if (dayKey === yesterdayKey) return `Yesterday • ${shortDate}`;
+  return shortDate;
 }
 
 export function HomeScreen() {
@@ -110,6 +131,52 @@ export function HomeScreen() {
     setRefreshing(false);
   }
 
+  const processReceiptUri = useCallback(
+    async (uri: string, exifDate?: string | null) => {
+      setUploading(true);
+      setBannerText(null);
+      try {
+        const response = await ingestScreenshotUri(uri, exifDate ?? null);
+
+        if (response.status === 'created') {
+          const amount = formatMoney(
+            response.transaction.amount_cents,
+            response.transaction.currency,
+          );
+          setBannerText(
+            `Logged: ${response.transaction.merchant_clean} (${amount})${
+              response.needs_review ? ' • Needs Review' : ''
+            }`,
+          );
+          await loadData();
+        } else if (response.status === 'duplicate') {
+          setBannerText('Duplicate screenshot skipped — already recorded.');
+        } else {
+          setBannerText(`Not a receipt: ${response.reason}`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Upload failed';
+        setBannerText(`Upload Error: ${msg}`);
+        Alert.alert('Upload Error', msg);
+      } finally {
+        setUploading(false);
+      }
+    },
+    [loadData],
+  );
+
+  const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntent();
+
+  useEffect(() => {
+    if (!hasShareIntent) return;
+    const sharedFile = shareIntent.files?.[0];
+    if (sharedFile?.path) {
+      processReceiptUri(sharedFile.path).finally(() => resetShareIntent());
+    } else {
+      resetShareIntent();
+    }
+  }, [hasShareIntent, shareIntent, processReceiptUri, resetShareIntent]);
+
   async function handlePickScreenshot() {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
@@ -120,38 +187,11 @@ export function HomeScreen() {
     if (result.canceled || !result.assets[0]) return;
 
     const asset = result.assets[0];
-    setUploading(true);
-    setBannerText(null);
-    try {
-      const exifDate =
-        typeof asset.exif?.DateTimeOriginal === 'string'
-          ? asset.exif.DateTimeOriginal
-          : null;
-      const response = await ingestScreenshotUri(asset.uri, exifDate);
-
-      if (response.status === 'created') {
-        const amount = formatMoney(
-          response.transaction.amount_cents,
-          response.transaction.currency,
-        );
-        setBannerText(
-          `Logged: ${response.transaction.merchant_clean} (${amount})${
-            response.needs_review ? ' • Needs Review' : ''
-          }`,
-        );
-        await loadData();
-      } else if (response.status === 'duplicate') {
-        setBannerText('Duplicate screenshot skipped — already recorded.');
-      } else {
-        setBannerText(`Not a receipt: ${response.reason}`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Upload failed';
-      setBannerText(`Upload Error: ${msg}`);
-      Alert.alert('Upload Error', msg);
-    } finally {
-      setUploading(false);
-    }
+    const exifDate =
+      typeof asset.exif?.DateTimeOriginal === 'string'
+        ? asset.exif.DateTimeOriginal
+        : null;
+    await processReceiptUri(asset.uri, exifDate);
   }
 
   async function handleSignOut() {
@@ -241,6 +281,22 @@ export function HomeScreen() {
         : accountFilteredTransactions,
     [accountFilteredTransactions, filterMode],
   );
+
+  const groupedSections = useMemo(() => {
+    const groups: Record<string, Transaction[]> = {};
+    for (const tx of visibleTransactions) {
+      const d = new Date(tx.transacted_at);
+      const key = Number.isNaN(d.getTime())
+        ? 'unknown'
+        : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(tx);
+    }
+    return Object.entries(groups).map(([dayKey, data]) => ({
+      title: dayKey === 'unknown' ? 'Unknown Date' : formatDayLabel(dayKey),
+      data,
+    }));
+  }, [visibleTransactions]);
 
   const categoryList = useMemo(() => Object.values(categories), [categories]);
 
@@ -444,10 +500,18 @@ export function HomeScreen() {
         {loading ? (
           <ActivityIndicator color="#10B981" style={{ marginTop: 32 }} />
         ) : (
-          <FlatList
-            data={visibleTransactions}
+          <SectionList
+            sections={groupedSections}
             keyExtractor={(item) => item.id}
             renderItem={renderTransaction}
+            renderSectionFooter={({ section }) => (
+              <View style={styles.dayFooter}>
+                <View style={styles.dayLine} />
+                <Text style={styles.dayLabel}>{section.title}</Text>
+                <View style={styles.dayLine} />
+              </View>
+            )}
+            stickySectionHeadersEnabled={false}
             refreshControl={
               <RefreshControl
                 refreshing={refreshing}
@@ -754,6 +818,23 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#94A3B8',
     marginTop: 2,
+  },
+  dayFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 4,
+    marginBottom: 14,
+  },
+  dayLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: '#334155',
+  },
+  dayLabel: {
+    color: '#64748B',
+    fontSize: 11,
+    fontWeight: '600',
   },
   emptyContainer: {
     flexGrow: 1,

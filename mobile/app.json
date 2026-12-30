@@ -2,16 +2,55 @@
   "expo": {
     "name": "AutoMoney",
     "slug": "auto-money",
+    "scheme": "automoney",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.automoney.app"
+      "bundleIdentifier": "com.automoney.app",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "com.automoney.app"
+    },
+    "plugins": [
+      [
+        "expo-share-intent",
+        {
+          "iosActivationRules": {
+            "NSExtensionActivationSupportsImageWithMaxCount": 1
+          },
+          "androidIntentFilters": [
+            "image/*"
+          ]
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "targetName": "ShareExtension",
+                  "bundleIdentifier": "com.automoney.app.share-extension",
+                  "entitlements": {
+                    "com.apple.security.application-groups": [
+                      "group.com.automoney.app"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "projectId": "bc27fa51-8bcc-4f81-af86-e9e39bb81f15"
+      }
     }
   }
 }
