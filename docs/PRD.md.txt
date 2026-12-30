@@ -1,0 +1,64 @@
+# Product Requirements Document (PRD): AutoMoney
+
+## 1. Overview & Problem Statement
+* **Product Vision:** Eliminate manual expense entry by automatically capturing, cleaning, and categorizing transactions in real time across bank feeds, email receipts, and mobile notifications.
+* **Target Audience:** Busy individuals tracking personal & business expenses / Couples or Friends managing shared budgets.
+* **Core Value Proposition:** Zero-friction logging with [e.g., sub-5-second] capture from payment to categorized ledger entry.
+
+---
+
+## 2. Goals & Success Metrics (MVP)
+* **Capture Automation Rate:** At least 80% of daily expenses recorded without manual typing.
+* **Categorization Accuracy:** Automated merchant/category assignment requires user correction on fewer than 15% of transactions after initial setup.
+* **Deduplication Reliability:** Zero duplicate ledger entries when a single purchase triggers both a pending authorization and a settled charge (or both a push notification and an email receipt).
+
+---
+
+## 3. Scope: MVP vs. Out of Scope
+
+### In Scope (MVP — v1.0)
+1. **Authentication & Accounts:** User sign-up/login and ability to create/manage payment accounts (e.g., Checking, Credit Card, Cash).
+2. **Automated Ingestion Pipeline (Primary Channel — Screenshot Analysis):**
+   * **Capture Entry Points:** OS Share Sheet integration ("Share to AutoMoney"), in-app gallery picker, and optional background screenshot folder detection / iOS Shortcuts automation.
+   * **Supported Formats:** Digital payment receipts (e-wallets, mobile banking transfers, QR pay confirmations) and order summaries (food delivery, e-commerce).
+   * **Transaction Classification:** Automatically detects whether the screenshot represents an `expense` (outgoing payment), `income` (incoming transfer/refund), or `transfer` (between own accounts), and extracts amount, currency, merchant/sender, timestamp, and payment account hint.
+3. **Rule-Based & AI Categorization:**
+   * Auto-clean messy merchant strings (e.g., `POS DEBIT STARBUCKS #402` → `Starbucks`).
+   * Assign categories via deterministic keyword/merchant rules, falling back to an LLM classifier when confidence is low.
+4. **Review & Override Queue:**
+   * Flag low-confidence transactions for a 1-tap user review.
+   * Option to "Always categorize [Merchant] as [Category]" upon editing.
+5. **Manual Entry Fallback:** Quick-add form for cash transactions.
+6. **Dashboard & Export:** Monthly spend by category, budget progress bars, and CSV export.
+
+### Out of Scope (Post-MVP / v2.0+)
+* **Android Notification Listener & iOS Automation:** Background parsing of banking/e-wallet push notifications (deferred to v2.0 due to OS permission review overhead, bank-specific regex maintenance, and cross-channel deduplication with screenshots).
+* Multi-user shared wallets and split-bill settlements.
+* Multi-currency live FX conversion (MVP assumes single base currency `[e.g., MYR / USD]`).
+* Automated tax filing exports and mileage tracking.
+* Investment portfolio and net-worth tracking.
+
+---
+
+## 4. Functional Requirements
+
+| ID | Feature | User Story | Acceptance Criteria |
+| :--- | :--- | :--- | :--- |
+| **FR-01** | **Screenshot Auto-Capture** | As a user, I want to share or upload a payment screenshot and have the expense or income logged automatically. | System rejects duplicate image hashes, extracts `type` (expense/income/transfer), `amount`, `merchant_raw`, `timestamp`, and `account_hint` via Vision AI, and creates a ledger entry within 5 seconds. |
+| **FR-02** | **Deduplication** | As a user, I don't want a pending card swipe and a settled charge counted twice. | System matches transactions using `external_id` or a fuzzy hash (`account_id` + `amount` + `±48h window`) and merges or updates status instead of inserting a duplicate. |
+| **FR-03** | **Merchant Normalization** | As a user, I want clean merchant names instead of raw bank codes. | Raw descriptions are mapped to a clean display name before appearing in the UI. |
+| **FR-04** | **Smart Categorization** | As a user, I want expenses auto-sorted into categories like Food, Transport, and Bills. | System checks user-defined `Merchant_Rules` first, global rules second, and LLM fallback third, storing a `confidence_score`. |
+| **FR-05** | **Review Queue** | As a user, I want to quickly verify uncertain auto-entries. | Any transaction with `confidence_score < 0.75` is marked `needs_review = true` and surfaced in an "Inbox" tab. |
+
+---
+
+## 5. Non-Functional Requirements
+* **Financial Precision:** Store all monetary values as integers in minor units (cents/sen) to prevent floating-point rounding errors.
+* **Security & Privacy:** Encrypt sensitive tokens (bank OAuth tokens, webhook secrets) at rest; strip PII (account numbers, full names) from receipt text before sending to external LLM APIs.
+* **Idempotency:** Ingestion endpoints must safely handle duplicate webhook retries using an `idempotency_key`.
+
+---
+
+## 6. Open Questions & Risks
+* **Risk:** Bank SMS/notification formats change without notice. *Mitigation:* Log raw unparsed payloads in a dead-letter table (`raw_ingestion_logs`) for parser debugging.
+* **Question:** [e.g., Will we support offline receipt scanning and background sync in v1.0?]

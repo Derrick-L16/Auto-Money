@@ -1,0 +1,91 @@
+# System Architecture: AutoMoney
+
+* **Architecture Style:** Serverless Cloud-First (Client + Supabase BaaS + Multimodal Vision API)
+* **Primary Ingestion Flow:** Synchronous Screenshot Upload → Hash Dedup → Vision LLM Extraction → Rule Engine → Ledger Insert
+* **Target End-to-End Latency:** 2 to 5 seconds per screenshot
+
+---
+
+## 1. Tech Stack
+
+| Layer | Technology | Role & Justification |
+| :--- | :--- | :--- |
+| **Client App** | React Native (Expo) | Cross-platform UI, OS Share Sheet receiver, client-side image compression, and SHA-256 hashing. |
+| **Backend & API** | Supabase Edge Functions (TypeScript / Deno) | Runs `/ingest-screenshot` securely without exposing Vision API keys to the client. |
+| **Database** | Supabase PostgreSQL 16 | Stores ledger data, `JSONB` extraction logs, and `merchant_rules` with Row-Level Security (RLS). |
+| **Auth** | Supabase Auth | Email/password & OAuth sign-in; issues JWTs used to enforce RLS and Storage bucket access. |
+| **File Storage** | Supabase Storage (Private Bucket) | Stores original receipt screenshots under `receipts/{user_id}/{uuid}.jpg`. |
+| **Vision AI** | Gemini 2.5 Flash API (or GPT-4o-mini) | Extracts structured JSON (`type`, `amount_cents`, `merchant`, `reference_no`) from payment screenshots. |
+
+---
+
+## 2. High-Level System Diagram
+
+```text
+[User Device: OS Share Sheet / Gallery Picker]
+       │
+       │ 1. Resize (max 1024px) & compute SHA-256 image_hash
+       ▼
+[Supabase Edge Function: POST /functions/v1/ingest-screenshot]
+       │
+       ├── 2. Check (user_id, image_hash) in raw_ingestion_logs ──> [If Duplicate: Return 409/200 Existing]
+       │
+       ├── 3. Upload JPEG to Private Bucket: receipts/{user_id}/{uuid}.jpg
+       │
+       ├── 4. Insert 'pending' row into raw_ingestion_logs
+       │
+       ├── 5. Call Vision LLM API (Image + System Prompt + JSON Schema)
+       │
+       ├── 6. Validate JSON & check reference_no / time-window dedup
+       │
+       ├── 7. Apply merchant_rules (User overrides > Global rules > AI category)
+       │
+       └── 8. Insert into transactions & update raw_ingestion_logs ('parsed')
+       │
+       ▼
+[Client UI: Display Extracted Confirmation Card / "Needs Review" Badge]
+
+## 3. Core API Contract (POST /ingest-screenshot)
+Because Vision extraction takes ~2–4 seconds, the endpoint runs synchronously so the user sees immediate confirmation right after sharing a screenshot.
+
+Request
+Headers: Authorization: Bearer <supabase_user_jwt>
+
+Body (multipart/form-data or JSON with base64):
+
+image: Compressed JPEG binary (max 2 MB)
+
+image_hash: 64-character hex SHA-256 string computed on device
+
+local_timestamp: Client ISO-8601 timestamp (e.g., 2026-11-29T18:15:00+08:00) for resolving "Today" receipts
+
+exif_timestamp: Optional image creation timestamp extracted from photo metadata
+
+Response States
+HTTP Status,Outcome,Payload / Client Behavior
+201 Created,Parsed & saved to transactions,"Returns { status: ""created"", transaction: {...}, needs_review: boolean }. Client shows confirmation toast/card."
+200 OK,Duplicate image or duplicate reference_no,"Returns { status: ""duplicate"", existing_transaction_id: ""uuid"" }. Client alerts ""Already recorded"" without double-counting."
+422 Unprocessable,is_valid_receipt == false,"Returns { status: ""invalid_image"", reason: ""No payment details detected"" }. Client prompts user to pick a valid receipt."
+502 / 500,Vision AI timeout or parse error,"Logs error in raw_ingestion_logs (status: 'failed'), returns retryable error so client can offer ""Retry"" or ""Enter Manually""."
+
+## 4. Client-Side Pre-Processing Rules
+Before uploading a screenshot over mobile data, the client app performs three lightweight steps:
+
+Downscale & Compress: Resize longest edge to 1024px and encode as JPEG (80% quality). This typically shrinks a 4 MB phone screenshot down to ~150–250 KB—cutting upload latency and Vision API token costs while keeping small DuitNow reference numbers legible.
+
+Compute SHA-256 Hash: Hash the compressed file bytes so re-sharing the exact same screenshot triggers an instant database hit before calling the Vision LLM.
+
+Extract EXIF Date: Read the screenshot's file creation timestamp locally before compression strips EXIF metadata, passing it as exif_timestamp.
+
+## 5. Security, Privacy & Data Retention
+Financial screenshots frequently display bank account numbers, full names, and wallet balances. Enforce these safeguards from v1.0:
+
+Row-Level Security (RLS): Every table (profiles, accounts, categories, raw_ingestion_logs, transactions, merchant_rules) enforces auth.uid() = user_id. Users can never read or query another user's records.
+
+Private Storage Bucket: The receipts bucket is set to Private (public URLs disabled). Storage policies restrict reads/writes to the folder prefix matching auth.uid(). When a user views a receipt in-app, generate a short-lived Signed URL (60-minute expiry).
+
+API Key Isolation: Vision LLM API keys live strictly in Supabase Edge Function secrets (Deno.env.get("GEMINI_API_KEY")), never bundled inside the mobile/web binary.
+
+Zero Data Retention on AI Provider: Use paid/API endpoints configured with zero prompt/image retention so user bank screenshots are never used for model training.
+
+User Deletion & Purge: Deleting a transaction or account cascades or cleans up the linked image_storage_path from Supabase Storage.

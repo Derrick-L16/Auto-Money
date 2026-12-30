@@ -1,0 +1,116 @@
+# Parsing & Categorization Specification: AutoMoney
+
+* **Primary Ingestion Channel:** Screenshot Analysis (Vision LLM Structured JSON Extraction)
+* **Model Strategy:** Multimodal Vision LLM with strict JSON Schema enforcement (e.g., Gemini 2.5 Flash or GPT-4o-mini)
+* **Confidence Threshold:** Transactions with `confidence_score < 0.75` or unresolved `account_id` are flagged `needs_review = true`.
+
+---
+
+## 1. Processing Pipeline Order
+
+Every uploaded screenshot passes through five deterministic stages before touching the `transactions` ledger:
+
+1. **Image Validation & Hash Check:**
+   * Compute `SHA-256` hash of the uploaded image bytes.
+   * Query `raw_ingestion_logs` for `(user_id, image_hash)`. If found, abort immediately with `duplicate_skipped` to prevent duplicate entries and save API tokens.
+2. **Vision LLM Extraction:**
+   * Send resized image (max 1024px long edge, JPEG 80%) with the System Prompt (Section 2) and current UTC/local timestamp context.
+   * Store raw JSON response in `raw_ingestion_logs.raw_ai_response`.
+   * If `is_valid_receipt == false`, mark log as `invalid_image` and prompt user to upload a valid payment screenshot.
+3. **Transaction Reference Deduplication:**
+   * If `reference_no` is extracted, check `transactions` for `(user_id, account_id, reference_no)`.
+   * If no `reference_no` exists, check fuzzy window: same `account_id` + exact `amount_cents` within `±15 minutes` of `transacted_at`.
+4. **Account & Merchant Rule Resolution (Deterministic Overrides):**
+   * Match `account_hint` (e.g., `"MAE"`, `"Touch 'n Go"`, `"Maybank"`, or `last_four`) against the user's active `accounts`. Fallback to user's `is_default = true` account and set `needs_review = true`.
+   * Evaluate `merchant_rules` (user rules ordered by `priority ASC`, then global rules) against `merchant_raw`. If matched, apply `clean_merchant_name`, `assign_category_id`, and optional `assign_type` override.
+5. **Ledger Insertion:**
+   * Convert decimal amount to integer `amount_cents` (e.g., `15.90` -> `1590`) and insert into `transactions`.
+
+---
+
+## 2. Vision LLM System Prompt (v1.0)
+
+Use this exact prompt with Structured Outputs / JSON Mode enabled:
+
+```text
+You are a high-precision financial receipt and payment screenshot parser. Analyze the uploaded screenshot and extract transaction details into strict JSON matching the provided schema.
+
+Context provided by system:
+- Current Reference Timestamp (Asia/Kuala_Lumpur): {{CURRENT_LOCAL_ISO}}
+- User's Base Currency: {{USER_BASE_CURRENCY}}
+- User's Saved Accounts: {{USER_ACCOUNTS_JSON}}
+
+Rules:
+1. VALIDATION: Set `is_valid_receipt` to true ONLY if the image shows a financial transaction, bank transfer, e-wallet receipt, QR payment, or order payment confirmation. For memes, chats, selfies, or non-payment screens, set `is_valid_receipt` to false and leave other fields null.
+2. TRANSACTION TYPE (`type`):
+   - "expense": Outgoing payments, DuitNow QR payments, merchant purchases, bill payments, food delivery orders, or negative amounts (e.g., "-RM 12.50", "Paid to", "Payment Successful", "Transfer To").
+   - "income": Incoming money, received transfers, refunds, or positive credit indicators (e.g., "+RM 50.00", "Received from", "DuitNow Transfer In", "Credited", "Cashback").
+   - "transfer": Self-transfers between the user's own wallets/bank accounts (e.g., "Reload eWallet" from user's own bank, or matching two of the user's saved accounts).
+3. AMOUNT & CURRENCY: Extract the final paid/received total (ignore loyalty points or subtotals before discounts). Return `amount_cents` as a positive integer (e.g., RM 14.50 -> 1450). Default currency to "MYR" if "RM" is shown.
+4. MERCHANT / COUNTERPARTY:
+   - `merchant_raw`: Exact recipient, merchant, or sender string printed on the receipt.
+   - `merchant_clean`: Clean, human-readable title case name without corporate suffixes (e.g., "ZUSPRESSO (M) SDN BHD" -> "Zus Coffee", "GRAB*A-12345" -> "Grab").
+5. TIMESTAMP (`transacted_at`): Extract date and time in ISO-8601 format (`+08:00` if Malaysian receipt without timezone). If the screenshot says "Today" or omits the date, resolve using `Current Reference Timestamp`.
+6. REFERENCE ID (`reference_no`): Extract the DuitNow Ref ID, Bank Reference No., Receipt No., or Order ID if visible.
+7. ACCOUNT HINT (`account_hint`): Identify the paying or receiving app/bank/card (e.g., "Maybank MAE", "Touch 'n Go eWallet", "GrabPay", "CIMB", or last 4 card digits).
+8. CONFIDENCE (`confidence_score`): Float between 0.00 and 1.00. Lower the score below 0.75 if text is blurry, cropped, or ambiguous between income and expense.
+
+## 3. Expected JSON Output Schema
+{
+  "type": "object",
+  "required": ["is_valid_receipt", "confidence_score"],
+  "properties": {
+    "is_valid_receipt": { "type": "boolean" },
+    "type": { "type": "string", "enum": ["expense", "income", "transfer"] },
+    "amount_cents": { "type": "integer", "minimum": 1 },
+    "currency": { "type": "string", "minLength": 3, "maxLength": 3 },
+    "merchant_raw": { "type": "string" },
+    "merchant_clean": { "type": "string" },
+    "suggested_category": {
+      "type": "string",
+      "enum": [
+        "Food & Dining",
+        "Groceries",
+        "Transport",
+        "Shopping",
+        "Bills & Utilities",
+        "Entertainment",
+        "Health",
+        "Salary & Allowance",
+        "Transfer / Reload",
+        "Other"
+      ]
+    },
+    "reference_no": { "type": ["string", "null"] },
+    "transacted_at": { "type": ["string", "null"] },
+    "account_hint": { "type": ["string", "null"] },
+    "notes": { "type": ["string", "null"] },
+    "confidence_score": { "type": "number", "minimum": 0, "maximum": 1 }
+  }
+}
+
+## 4. Malaysian E-Wallet & Banking Cues (Reference Guide)
+App / Channel,Visual & Text Cues,Extraction Handling
+Maybank MAE,"Yellow/white receipt screen, ""Successful"", ""Reference ID"", ""Transfer To"" vs ""Received From""","Map account_hint -> ""Maybank MAE"". Extract 10-digit Reference ID into reference_no."
+Touch 'n Go eWallet,"Blue header, ""Payment Successful"" vs ""Money Received"", ""Transaction No.""","Map account_hint -> ""TnG eWallet"". Watch for ""Reload"" screens (classify as transfer)."
+GrabPay / GrabFood,"Green checkmark, ""Paid with GrabPay"", ""Booking ID"" / ""Order ID""","Set merchant_clean to ""GrabFood"" (or restaurant name in notes) and category to ""Food & Dining"" or ""Transport""."
+DuitNow QR,"Pink/red DuitNow logo, merchant SSM name in uppercase",Strip (M) SDN BHD / ENTERPRISE in merchant_clean.
+
+## 5. Rule Learning Loop (merchant_rules)
+When a user edits a transaction's category or merchant name in the UI and toggles "Always apply to this merchant":
+
+1. Normalize merchant_raw by stripping trailing store codes or reference numbers (e.g., "STARBUCKS #402" -> "STARBUCKS").
+
+2. Upsert a row into merchant_rules:
+
+user_id: Current user's UUID
+
+match_type: 'contains'
+
+match_pattern: Normalized keyword
+
+clean_merchant_name: User's edited name
+
+assign_category_id: User's selected category UUID
+
+priority: 10 (takes precedence over global rules at priority = 100 and LLM guesses)

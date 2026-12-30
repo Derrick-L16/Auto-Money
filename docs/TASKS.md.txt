@@ -1,0 +1,84 @@
+# Implementation Roadmap & Build Checklist: [App Name]
+
+* **Client Stack:** React Native (Expo SDK + TypeScript)
+* **Backend & DB:** Supabase (PostgreSQL 16, Auth, Storage, Deno Edge Functions)
+* **Primary Ingestion:** Screenshot Vision LLM Extraction (Structured JSON)
+
+---
+
+## Phase 1: Backend & Database Foundation
+*Goal: Stand up Supabase, apply the schema from `DATABASE_SCHEMA.md`, and verify row-level security.*
+
+- [ ] **Project & CLI Setup**
+  - [ ] Initialize Expo project (`npx create-expo-app@latest --template blank-typescript`) and connect Supabase (`eas integrations:supabase:connect`).
+  - [ ] Configure `.env.local` with `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY`.
+- [ ] **Database Schema & Security**
+  - [ ] Run SQL DDL from `DATABASE_SCHEMA.md` (custom enums, 6 core tables, indexes, and `updated_at` triggers).
+  - [ ] Enable Row-Level Security (RLS) on `profiles`, `accounts`, `categories`, `raw_ingestion_logs`, `transactions`, and `merchant_rules` (`auth.uid() = user_id`).
+  - [ ] Create a database trigger on `auth.users` insert to auto-create a `profiles` row (`base_currency = 'MYR'`) and default accounts (`Cash`, `Main Bank`, `eWallet`).
+  - [ ] Seed global default `categories` (`user_id IS NULL`) covering `expense`, `income`, and `transfer`.
+- [ ] **Private Storage Bucket**
+  - [ ] Create a **private** Supabase Storage bucket named `receipts`.
+  - [ ] Add Storage RLS policies restricting `INSERT`, `SELECT`, and `DELETE` to path prefix `{user_id}/*`.
+
+---
+
+## Phase 2: Screenshot Ingestion Edge Function (Core AI Engine)
+*Goal: Build and test the end-to-end `/ingest-screenshot` pipeline before building mobile screens.*
+
+- [ ] **Edge Function Scaffolding**
+  - [ ] Run `supabase functions new ingest-screenshot` and configure `GEMINI_API_KEY` (or `OPENAI_API_KEY`) in Supabase Secrets.
+  - [ ] Verify JWT authentication so only logged-in users can invoke the function.
+- [ ] **Deduplication & Storage Upload**
+  - [ ] Check `(user_id, image_hash)` against `raw_ingestion_logs`; return `{ status: "duplicate" }` immediately if found.
+  - [ ] Upload compressed JPEG to `receipts/{user_id}/{uuid}.jpg` and insert a `pending` row into `raw_ingestion_logs`.
+- [ ] **Vision LLM & Rule Engine (`PARSING_AND_CATEGORIZATION.md`)**
+  - [ ] Call Vision LLM with the v1.0 System Prompt and strict JSON Schema.
+  - [ ] Handle `is_valid_receipt == false` by updating log to `invalid_image` and returning HTTP `422`.
+  - [ ] Run `reference_no` and `±15 min` same-amount duplicate checks against `transactions`.
+  - [ ] Match `account_hint` to user's `accounts` (fallback to `is_default = true` + flag `needs_review = true`).
+  - [ ] Evaluate `merchant_rules` (`user_id` rules first, then global rules) to override merchant name and category.
+  - [ ] Insert finalized ledger row into `transactions` and update `raw_ingestion_logs` to `parsed`.
+- [ ] **Prompt Accuracy Testing**
+  - [ ] Test endpoint via `curl` or test script against 15–20 real Malaysian screenshots (Maybank MAE, TnG eWallet, GrabPay, DuitNow QR, incoming transfers, and non-receipt images).
+
+---
+
+## Phase 3: Mobile Client — Auth, Accounts & Ledger UI
+*Goal: Build the core Expo screens for viewing balances, transactions, and manual entries.*
+
+- [ ] **Authentication & Onboarding**
+  - [ ] Build Sign Up / Login screens using `@supabase/supabase-js` with session persistence in `expo-sqlite`.
+  - [ ] Build Account Setup screen to add/edit wallets and bank accounts (including `last_four` digits and `is_default` toggle).
+- [ ] **Home Dashboard & Transaction Feed**
+  - [ ] Display monthly totals: **Total Income**, **Total Expenses**, and **Net Cashflow**.
+  - [ ] Render chronological transaction feed grouped by date with category icons and `type` color coding (`expense` vs. `income`).
+  - [ ] Build Transaction Detail modal displaying raw receipt text, confidence score, and a 60-minute signed URL preview of the original screenshot.
+- [ ] **Manual Entry Fallback**
+  - [ ] Build Quick-Add modal for manual `expense`, `income`, or `transfer` logging (cash transactions).
+
+---
+
+## Phase 4: OS Share Sheet & Smart Rule Learning
+*Goal: Connect the one-tap screenshot sharing workflow and self-improving categorization rules.*
+
+- [ ] **Client-Side Image Pipeline**
+  - [ ] Install and configure `expo-share-intent` (requires Expo Development Build via `npx expo prebuild` / EAS Build).
+  - [ ] Implement client pre-processing: read EXIF timestamp, resize longest edge to `1024px` (JPEG 80%), and compute `SHA-256` hash.
+  - [ ] Wire Share Sheet receiver to call `POST /functions/v1/ingest-screenshot` and display an instant confirmation card.
+  - [ ] Add an in-app **"Upload Screenshot"** button (using `expo-image-picker`) as an alternative to the OS Share Sheet.
+- [ ] **"Needs Review" Queue & Rule Learning**
+  - [ ] Build an Inbox badge/tab filtering `transactions` where `needs_review = true`.
+  - [ ] On the Edit Transaction screen, add an **"Always categorize [Merchant] as [Category]"** toggle that strips trailing store codes and upserts into `merchant_rules` (`priority = 10`).
+
+---
+
+## Phase 5: Analytics, Export & Launch Polish
+- [ ] **Spending Breakdown & Budgets**
+  - [ ] Add monthly category breakdown chart and `monthly_budget_cents` progress bars.
+- [ ] **Data Export & Deletion**
+  - [ ] Add CSV export for monthly transactions.
+  - [ ] Ensure deleting a transaction also deletes its linked file in Supabase Storage.
+- [ ] **Post-MVP Backlog (v2.0)**
+  - [ ] Android `NotificationListenerService` native module for background bank/e-wallet push parsing.
+  - [ ] Multi-currency live FX conversion.
