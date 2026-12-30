@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "AutoMoney",
+    "slug": "auto-money",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.automoney.app"
+    },
+    "android": {
+      "package": "com.automoney.app"
+    }
+  }
+}
