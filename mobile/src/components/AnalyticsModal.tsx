@@ -217,7 +217,7 @@ export function AnalyticsModal({
           <Pressable onPress={onClose}>
             <Text style={styles.closeText}>Done</Text>
           </Pressable>
-          <Text style={styles.headerTitle}>Spending & Export</Text>
+          <Text style={styles.headerTitle}>Summary</Text>
           <Pressable onPress={handleExportCsv}>
             <Text style={styles.exportText}>Export CSV</Text>
           </Pressable>
@@ -284,23 +284,26 @@ export function AnalyticsModal({
           </ScrollView>
 
           <View style={styles.summaryCard}>
+            <Text style={styles.summaryCurrencyHeader}>
+              Total ({displayCurrency})
+            </Text>
             <View style={styles.summaryRow}>
               <View style={styles.summaryCol}>
                 <Text style={styles.summaryLabel}>Income</Text>
                 <Text style={[styles.summaryVal, styles.incomeText]}>
-                  {formatMoney(incomeCents, displayCurrency)}
+                  {(incomeCents / 100).toFixed(2)}
                 </Text>
               </View>
               <View style={styles.summaryCol}>
                 <Text style={styles.summaryLabel}>Expenses</Text>
                 <Text style={[styles.summaryVal, styles.expenseText]}>
-                  {formatMoney(expenseCents, displayCurrency)}
+                  {(expenseCents / 100).toFixed(2)}
                 </Text>
               </View>
               <View style={styles.summaryCol}>
                 <Text style={styles.summaryLabel}>Net</Text>
                 <Text style={styles.summaryVal}>
-                  {formatMoney(incomeCents - expenseCents, displayCurrency)}
+                  {((incomeCents - expenseCents) / 100).toFixed(2)}
                 </Text>
               </View>
             </View>
@@ -472,6 +475,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#334155',
     marginBottom: 20,
+  },
+  summaryCurrencyHeader: {
+    color: '#94A3B8',
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+    marginBottom: 8,
   },
   summaryRow: {
     flexDirection: 'row',

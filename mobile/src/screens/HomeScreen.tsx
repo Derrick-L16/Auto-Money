@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Modal,
   Pressable,
   RefreshControl,
   SafeAreaView,
@@ -68,6 +69,7 @@ export function HomeScreen() {
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [convertToMain, setConvertToMain] = useState(false);
 
@@ -356,43 +358,29 @@ export function HomeScreen() {
             <Text style={styles.title}>AutoMoney</Text>
             <Text style={styles.subtitle}>This Month</Text>
           </View>
-          <View style={styles.headerActions}>
-            <Pressable
-              style={styles.signOutBtn}
-              onPress={() => setAnalyticsOpen(true)}
-            >
-              <Text style={styles.signOutText}>Spending</Text>
-            </Pressable>
-            <Pressable
-              style={styles.signOutBtn}
-              onPress={() => setAccountsOpen(true)}
-            >
-              <Text style={styles.signOutText}>Accounts</Text>
-            </Pressable>
-            <Pressable style={styles.signOutBtn} onPress={handleSignOut}>
-              <Text style={styles.signOutText}>Sign Out</Text>
-            </Pressable>
-          </View>
         </View>
 
         <View style={styles.summaryCard}>
+          <Text style={styles.summaryCurrencyHeader}>
+            Total ({summaryCurrency})
+          </Text>
           <View style={styles.summaryRow}>
             <View style={styles.summaryItem}>
               <Text style={styles.summaryLabel}>Income</Text>
               <Text style={[styles.summaryValue, styles.incomeText]}>
-                {formatMoney(monthlySummary.incomeCents, summaryCurrency)}
+                {(monthlySummary.incomeCents / 100).toFixed(2)}
               </Text>
             </View>
             <View style={styles.summaryItem}>
               <Text style={styles.summaryLabel}>Expenses</Text>
               <Text style={[styles.summaryValue, styles.expenseText]}>
-                {formatMoney(monthlySummary.expenseCents, summaryCurrency)}
+                {(monthlySummary.expenseCents / 100).toFixed(2)}
               </Text>
             </View>
             <View style={styles.summaryItem}>
               <Text style={styles.summaryLabel}>Net</Text>
               <Text style={styles.summaryValue}>
-                {formatMoney(monthlySummary.netCents, summaryCurrency)}
+                {(monthlySummary.netCents / 100).toFixed(2)}
               </Text>
             </View>
           </View>
@@ -504,13 +492,10 @@ export function HomeScreen() {
             sections={groupedSections}
             keyExtractor={(item) => item.id}
             renderItem={renderTransaction}
-            renderSectionFooter={({ section }) => (
-              <View style={styles.dayFooter}>
-                <View style={styles.dayLine} />
-                <Text style={styles.dayLabel}>{section.title}</Text>
-                <View style={styles.dayLine} />
-              </View>
+            renderSectionHeader={({ section }) => (
+              <Text style={styles.dayHeader}>{section.title}</Text>
             )}
+            renderSectionFooter={() => <View style={styles.dayDivider} />}
             stickySectionHeadersEnabled={false}
             refreshControl={
               <RefreshControl
@@ -533,23 +518,79 @@ export function HomeScreen() {
         )}
       </View>
 
-      <View style={styles.bottomActions}>
+      </View>
+
+      <View style={styles.bottomNav}>
         <Pressable
-          style={styles.quickAddBtn}
-          onPress={() => setQuickAddOpen(true)}
+          style={styles.navItem}
+          onPress={() => setAnalyticsOpen(true)}
         >
-          <Text style={styles.quickAddText}>+ Quick Add</Text>
+          <Text style={styles.navLabel}>Summary</Text>
         </Pressable>
+
         <Pressable
-          style={[styles.button, uploading && styles.buttonDisabled]}
-          onPress={handlePickScreenshot}
+          style={styles.navItem}
+          onPress={() => setAccountsOpen(true)}
+        >
+          <Text style={styles.navLabel}>Accounts</Text>
+        </Pressable>
+
+        <Pressable
+          style={[styles.plusFab, uploading && styles.buttonDisabled]}
+          onPress={() => setAddMenuOpen(true)}
           disabled={uploading}
         >
-          <Text style={styles.buttonText}>
-            {uploading ? 'Analyzing...' : 'Upload Screenshot'}
-          </Text>
+          <Text style={styles.plusFabText}>{uploading ? '...' : '+'}</Text>
+        </Pressable>
+
+        <Pressable style={styles.navItem} onPress={handleSignOut}>
+          <Text style={[styles.navLabel, styles.navSignOut]}>Sign Out</Text>
         </Pressable>
       </View>
+
+      <Modal
+        visible={addMenuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAddMenuOpen(false)}
+      >
+        <Pressable
+          style={styles.sheetBackdrop}
+          onPress={() => setAddMenuOpen(false)}
+        >
+          <View style={styles.sheetCard}>
+            <Text style={styles.sheetTitle}>Add Transaction</Text>
+            <Pressable
+              style={styles.sheetPrimaryBtn}
+              onPress={() => {
+                setAddMenuOpen(false);
+                handlePickScreenshot();
+              }}
+            >
+              <Text style={styles.sheetPrimaryText}>
+                Upload Payment Screenshot
+              </Text>
+            </Pressable>
+            <Pressable
+              style={styles.sheetSecondaryBtn}
+              onPress={() => {
+                setAddMenuOpen(false);
+                setQuickAddOpen(true);
+              }}
+            >
+              <Text style={styles.sheetSecondaryText}>
+                Quick Add Manual Entry
+              </Text>
+            </Pressable>
+            <Pressable
+              style={styles.sheetCancelBtn}
+              onPress={() => setAddMenuOpen(false)}
+            >
+              <Text style={styles.sheetCancelText}>Cancel</Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Modal>
 
       <TransactionDetailModal
         visible={selectedTx !== null}
@@ -642,6 +683,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#334155',
     marginBottom: 12,
+  },
+  summaryCurrencyHeader: {
+    color: '#94A3B8',
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+    marginBottom: 8,
   },
   summaryRow: {
     flexDirection: 'row',
@@ -819,22 +868,18 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
     marginTop: 2,
   },
-  dayFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+  dayHeader: {
+    color: '#94A3B8',
+    fontSize: 12,
+    fontWeight: '700',
     marginTop: 4,
-    marginBottom: 14,
+    marginBottom: 8,
   },
-  dayLine: {
-    flex: 1,
+  dayDivider: {
     height: 1,
     backgroundColor: '#334155',
-  },
-  dayLabel: {
-    color: '#64748B',
-    fontSize: 11,
-    fontWeight: '600',
+    marginTop: 4,
+    marginBottom: 14,
   },
   emptyContainer: {
     flexGrow: 1,
@@ -846,38 +891,101 @@ const styles = StyleSheet.create({
     fontSize: 14,
     paddingHorizontal: 24,
   },
-  bottomActions: {
-    flexDirection: 'row',
-    gap: 10,
-    marginVertical: 14,
-  },
-  quickAddBtn: {
-    flex: 1,
-    backgroundColor: '#1E293B',
-    borderWidth: 1,
-    borderColor: '#334155',
-    borderRadius: 14,
-    paddingVertical: 16,
-    alignItems: 'center',
-  },
-  quickAddText: {
-    color: '#F8FAFC',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  button: {
-    flex: 1.4,
-    backgroundColor: '#10B981',
-    borderRadius: 14,
-    paddingVertical: 16,
-    alignItems: 'center',
-  },
   buttonDisabled: {
     opacity: 0.6,
   },
-  buttonText: {
+  bottomNav: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-around',
+    backgroundColor: '#1E293B',
+    borderTopWidth: 1,
+    borderTopColor: '#334155',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  navItem: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+  },
+  navLabel: {
+    color: '#CBD5E1',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  navSignOut: {
+    color: '#F87171',
+  },
+  plusFab: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#10B981',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginTop: -22,
+    borderWidth: 3,
+    borderColor: '#0F172A',
+  },
+  plusFabText: {
+    color: '#022C22',
+    fontSize: 28,
+    fontWeight: '700',
+    lineHeight: 30,
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.75)',
+    justifyContent: 'flex-end',
+    padding: 20,
+  },
+  sheetCard: {
+    backgroundColor: '#1E293B',
+    borderRadius: 20,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: '#334155',
+    gap: 10,
+  },
+  sheetTitle: {
+    color: '#F8FAFC',
+    fontSize: 16,
+    fontWeight: '700',
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+  sheetPrimaryBtn: {
+    backgroundColor: '#10B981',
+    borderRadius: 12,
+    paddingVertical: 15,
+    alignItems: 'center',
+  },
+  sheetPrimaryText: {
     color: '#022C22',
     fontSize: 15,
     fontWeight: '700',
+  },
+  sheetSecondaryBtn: {
+    backgroundColor: '#0F172A',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 12,
+    paddingVertical: 15,
+    alignItems: 'center',
+  },
+  sheetSecondaryText: {
+    color: '#F8FAFC',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  sheetCancelBtn: {
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  sheetCancelText: {
+    color: '#94A3B8',
+    fontSize: 14,
+    fontWeight: '600',
   },
 });
